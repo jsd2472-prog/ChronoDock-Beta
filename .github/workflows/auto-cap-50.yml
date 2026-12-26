@@ -12,7 +12,6 @@ jobs:
   enforce-download-cap:
     runs-on: ubuntu-latest
     env:
-      RELEASE_TAGS: v1.0.0-beta.2,v1.0.0-beta.1
       MAX_DOWNLOADS: 50
     steps:
       - name: Check download count and auto-unpublish release at 50 downloads
@@ -20,31 +19,20 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const tags = (process.env.RELEASE_TAGS || 'v1.0.0-beta.2,v1.0.0-beta.1')
-              .split(',')
-              .map((t) => t.trim())
-              .filter(Boolean);
             const max = Number(process.env.MAX_DOWNLOADS || 50);
             const installerExts = ['.exe', '.tar.gz', '.appimage', '.deb'];
 
-            for (const tag of tags) {
-              let release;
-              try {
-                const res = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
-                release = res.data;
-              } catch (err) {
-                if (err.status === 404) {
-                  core.info(`Release "${tag}" is already unpublished/draft or not created yet.`);
-                  continue;
-                }
-                throw err;
-              }
+            const releases = await github.paginate(github.rest.repos.listReleases, {
+              owner,
+              repo,
+              per_page: 100,
+            });
 
+            for (const release of releases) {
               if (release.draft) {
-                core.info(`Release "${tag}" is already a draft.`);
+                core.info(`Release "${release.tag_name || release.name || release.id}" is already a draft.`);
                 continue;
               }
-
               const installerAssets = (release.assets || []).filter((a) => {
                 const name = (a.name || '').toLowerCase();
                 return installerExts.some((ext) => name.endsWith(ext));
@@ -53,8 +41,8 @@ jobs:
                 (sum, a) => sum + Number(a.download_count || 0),
                 0
               );
-              core.info(`Release "${tag}" combined installer downloads: ${totalDownloads} / ${max}`);
-
+              const label = release.tag_name || release.name || String(release.id);
+              core.info(`Release "${label}" combined installer downloads: ${totalDownloads} / ${max}`);
               if (totalDownloads >= max) {
                 await github.rest.repos.updateRelease({
                   owner,
@@ -63,7 +51,7 @@ jobs:
                   draft: true,
                 });
                 core.notice(
-                  `Hit ${totalDownloads}/${max} downloads! Automatically converted "${tag}" to Draft.`
+                  `Hit ${totalDownloads}/${max} downloads! Automatically converted "${label}" to Draft.`
                 );
               }
             }
