@@ -1,8 +1,8 @@
-name: Auto-Cap Wave 1 Beta at 50 Downloads
+name: Auto-Cap Beta Releases at 50 Downloads
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
 
 permissions:
@@ -12,7 +12,7 @@ jobs:
   enforce-download-cap:
     runs-on: ubuntu-latest
     env:
-      RELEASE_TAG: v1.0.0-beta.1
+      RELEASE_TAGS: v1.0.0-beta.2,v1.0.0-beta.1
       MAX_DOWNLOADS: 50
     steps:
       - name: Check download count and auto-unpublish release at 50 downloads
@@ -20,40 +20,50 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const tag = process.env.RELEASE_TAG;
+            const tags = (process.env.RELEASE_TAGS || 'v1.0.0-beta.2,v1.0.0-beta.1')
+              .split(',')
+              .map((t) => t.trim())
+              .filter(Boolean);
             const max = Number(process.env.MAX_DOWNLOADS || 50);
+            const installerExts = ['.exe', '.tar.gz', '.appimage', '.deb'];
 
-            let release;
-            try {
-              const res = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
-              release = res.data;
-            } catch (err) {
-              if (err.status === 404) {
-                core.info(`Release "${tag}" is already unpublished/draft or not created yet.`);
-                return;
+            for (const tag of tags) {
+              let release;
+              try {
+                const res = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+                release = res.data;
+              } catch (err) {
+                if (err.status === 404) {
+                  core.info(`Release "${tag}" is already unpublished/draft or not created yet.`);
+                  continue;
+                }
+                throw err;
               }
-              throw err;
-            }
 
-            if (release.draft) {
-              core.info(`Release "${tag}" is already a draft.`);
-              return;
-            }
+              if (release.draft) {
+                core.info(`Release "${tag}" is already a draft.`);
+                continue;
+              }
 
-            const totalDownloads = (release.assets || []).reduce(
-              (sum, a) => sum + Number(a.download_count || 0),
-              0
-            );
-            core.info(`Wave 1 release "${tag}" downloads: ${totalDownloads} / ${max}`);
-
-            if (totalDownloads >= max) {
-              await github.rest.repos.updateRelease({
-                owner,
-                repo,
-                release_id: release.id,
-                draft: true,
+              const installerAssets = (release.assets || []).filter((a) => {
+                const name = (a.name || '').toLowerCase();
+                return installerExts.some((ext) => name.endsWith(ext));
               });
-              core.notice(
-                `Hit ${totalDownloads}/${max} downloads! Automatically converted "${tag}" to Draft (removed public download until Wave 2).`
+              const totalDownloads = installerAssets.reduce(
+                (sum, a) => sum + Number(a.download_count || 0),
+                0
               );
+              core.info(`Release "${tag}" combined installer downloads: ${totalDownloads} / ${max}`);
+
+              if (totalDownloads >= max) {
+                await github.rest.repos.updateRelease({
+                  owner,
+                  repo,
+                  release_id: release.id,
+                  draft: true,
+                });
+                core.notice(
+                  `Hit ${totalDownloads}/${max} downloads! Automatically converted "${tag}" to Draft.`
+                );
+              }
             }
