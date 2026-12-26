@@ -1,0 +1,59 @@
+name: Auto-Cap Wave 1 Beta at 50 Downloads
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  enforce-download-cap:
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_TAG: v1.0.0-beta.1
+      MAX_DOWNLOADS: 50
+    steps:
+      - name: Check download count and auto-unpublish release at 50 downloads
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const tag = process.env.RELEASE_TAG;
+            const max = Number(process.env.MAX_DOWNLOADS || 50);
+
+            let release;
+            try {
+              const res = await github.rest.repos.getReleaseByTag({ owner, repo, tag });
+              release = res.data;
+            } catch (err) {
+              if (err.status === 404) {
+                core.info(`Release "${tag}" is already unpublished/draft or not created yet.`);
+                return;
+              }
+              throw err;
+            }
+
+            if (release.draft) {
+              core.info(`Release "${tag}" is already a draft.`);
+              return;
+            }
+
+            const totalDownloads = (release.assets || []).reduce(
+              (sum, a) => sum + Number(a.download_count || 0),
+              0
+            );
+            core.info(`Wave 1 release "${tag}" downloads: ${totalDownloads} / ${max}`);
+
+            if (totalDownloads >= max) {
+              await github.rest.repos.updateRelease({
+                owner,
+                repo,
+                release_id: release.id,
+                draft: true,
+              });
+              core.notice(
+                `Hit ${totalDownloads}/${max} downloads! Automatically converted "${tag}" to Draft (removed public download until Wave 2).`
+              );
+            }
